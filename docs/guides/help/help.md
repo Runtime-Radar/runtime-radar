@@ -254,6 +254,7 @@ Now you can start setting up the runtime event monitoring.
 
 You can set up access to the Runtime Radar web interface using the following methods:
 * Using port forwarding.
+* Using Kubernetes Gateway API.
 * Using the Ingress controller. Runtime Radar supports two types of Ingress controllers: nginx and HAProxy. To use other Ingress controllers, you need to configure additional settings manually.
 * Using the NodePort service.
 
@@ -268,6 +269,21 @@ To set up access to the web interface using port forwarding,
    ```
 
    Information about the port appears through which the Runtime Radar web interface can be accessed.
+
+**Setting up access using Gateway API**
+
+Install the standard Gateway API v1.5 or later CRDs and a Gateway controller with a GatewayClass. Add these values to the Runtime Radar Helm configuration, using your installed class and public DNS name.
+
+```yaml
+global:
+  ownCsUrl: https://radar.example.com
+reverse-proxy:
+  gatewayApi:
+    enabled: true
+    className: nginx
+```
+
+With Runtime Radar TLS enabled, the Gateway redirects HTTP to HTTPS and passes TLS through to reverse-proxy. The controller must support TLSRoute, and the reverse-proxy certificate must cover the public hostname. To terminate TLS at the Gateway, set `reverse-proxy.gatewayApi.tls.existingSecret` to a TLS Secret in the release namespace. For encrypted upstream traffic, the controller must support BackendTLSPolicy with a Secret CA reference and HTTP/2 for gRPC. With backend TLS disabled and no Gateway certificate or explicit TLS mode, the chart exposes HTTP only. Ingress can be enabled independently during migration.
 
 **Setting up access to the web interface using the Ingress controller**
 

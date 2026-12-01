@@ -6,6 +6,7 @@ Compile all warnings into a single message.
 {{- $messages = append $messages (include "cs.validateValues.hosts" .) -}}
 {{- $messages = append $messages (include "cs.validateValues.keys" .) -}}
 {{- $messages = append $messages (include "cs.validateValues.tls" .) -}}
+{{- $messages = append $messages (include "cs.validateValues.gatewayApi" .) -}}
 {{- if eq .Values.validateSubChartImages true }}
 {{- $messages = append $messages (include "cs.validateValues.images" .) -}}
 {{- end }}
@@ -15,6 +16,56 @@ Compile all warnings into a single message.
 {{- if $message -}}
 {{- printf "\nVALUES VALIDATION:\n%s" $message | fail -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Validate Gateway API CRDs in the cluster for reverse-proxy.gatewayApi. Gateway API CRDs and controller
+are installed in the cluster beforehand. The cluster is checked only if it is reachable
+(helm install/upgrade, --dry-run=server), so `helm template` is not affected.
+CRDs of an older Gateway API release (e.g. TLSRoute without v1 before v1.5) don't serve the v1 version.
+*/}}
+{{- define "cs.validateValues.gatewayApi" -}}
+{{- $proxy := index .Subcharts "reverse-proxy" }}
+{{- if and $proxy $proxy.Values.gatewayApi.enabled (lookup "v1" "Namespace" "" "kube-system") }}
+{{- $gatewayApi := $proxy.Values.gatewayApi }}
+{{- $tlsEnabled := eq (include "common.cs.tls.enabled" $proxy) "true" }}
+{{- $mode := include "reverse-proxy.gatewayApi.tls.mode" $proxy }}
+{{- $crds := list "gateways" "httproutes" }}
+{{- if and (eq $mode "Passthrough") $tlsEnabled }}
+{{- $crds = append $crds "tlsroutes" }}
+{{- end }}
+{{- if and $tlsEnabled (or (ne $mode "Passthrough") (not $gatewayApi.httpRedirect)) }}
+{{- $crds = append $crds "backendtlspolicies" }}
+{{- end }}
+{{- $outdated := list }}
+{{- $missing := list }}
+{{- range $crds }}
+{{- $name := printf "%s.gateway.networking.k8s.io" . }}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" $name }}
+{{- if $crd }}
+{{- $served := false }}
+{{- range $crd.spec.versions }}
+{{- if and (eq .name "v1") .served }}
+{{- $served = true }}
+{{- end }}
+{{- end }}
+{{- if not $served }}
+{{- $bundle := index ($crd.metadata.annotations | default dict) "gateway.networking.k8s.io/bundle-version" | default "unknown" }}
+{{- $outdated = append $outdated (printf "%s (Gateway API %s)" $name $bundle) }}
+{{- end }}
+{{- else }}
+{{- $missing = append $missing $name }}
+{{- end }}
+{{- end }}
+{{- if $outdated }}
+cs: Gateway API CRDs installed in the cluster don't serve version v1: {{ join ", " $outdated }}
+    Upgrade Gateway API CRDs to v1.5 or newer (standard channel)
+{{- end }}
+{{- if $missing }}
+cs: Gateway API CRDs are missing in the cluster: {{ join ", " $missing }}
+    Install Gateway API CRDs v1.5 or newer (standard channel) and the Gateway API controller
+{{- end }}
+{{- end }}
 {{- end -}}
 
 {{/* Validate values of CS - keys */}}

@@ -1,0 +1,202 @@
+{{- if .Values.gatewayApi.enabled }}
+{{- $name := include "common.name" . }}
+{{- $host := include "reverse-proxy.gatewayApi.host" . }}
+{{- $mode := include "reverse-proxy.gatewayApi.tls.mode" . }}
+{{- $backendTLS := eq (include "common.cs.tls.enabled" .) "true" }}
+{{- if and (eq $mode "Passthrough") (not $host) }}
+{{- fail "reverse-proxy.gatewayApi.hostname is required for the Passthrough TLS mode: routing is done by SNI (global.ownCsUrl contains no hostname)" }}
+{{- end }}
+{{- /* Listeners where reverse-proxy is available over HTTP(S) routes */}}
+{{- $sections := list }}
+{{- if eq $mode "Terminate" }}
+{{- $sections = append $sections "https" }}
+{{- end }}
+{{- if or (not $mode) (not .Values.gatewayApi.httpRedirect) }}
+{{- $sections = append $sections "http" }}
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+  {{- with .Values.gatewayApi.annotations }}
+  annotations:
+    {{- tpl (toYaml .) $ | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ required "reverse-proxy.gatewayApi.className is required" .Values.gatewayApi.className | quote }}
+  listeners:
+    # The HTTP listener has no hostname: NGINX Gateway Fabric drops TLSRoute hostnames
+    # that match a hostname of any other listener of the Gateway (regardless of the port).
+    # Hostnames are matched by the routes instead.
+    - name: http
+      port: {{ .Values.gatewayApi.ports.http }}
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- if eq $mode "Passthrough" }}
+    - name: tls
+      port: {{ .Values.gatewayApi.ports.https }}
+      protocol: TLS
+      hostname: {{ $host | quote }}
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - kind: TLSRoute
+    {{- else if eq $mode "Terminate" }}
+    - name: https
+      port: {{ .Values.gatewayApi.ports.https }}
+      protocol: HTTPS
+      {{- with $host }}
+      hostname: {{ . | quote }}
+      {{- end }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ include "reverse-proxy.gatewayApi.tls.secretName" . }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+{{- if eq $mode "Passthrough" }}
+---
+# TLS is passed as is to reverse-proxy, which serves HTTPS and gRPC (h2) on the http port
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $name }}
+      sectionName: tls
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: {{ .Values.service.ports.http }}
+{{- end }}
+{{- if and $mode .Values.gatewayApi.httpRedirect }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}-http-redirect
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $name }}
+      sectionName: http
+  {{- with $host }}
+  hostnames:
+    - {{ . | quote }}
+  {{- end }}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: {{ include "reverse-proxy.gatewayApi.redirectPort" . }}
+            statusCode: 301
+{{- end }}
+{{- if $sections }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    {{- range $sections }}
+    - name: {{ $name }}
+      sectionName: {{ . }}
+    {{- end }}
+  {{- with $host }}
+  hostnames:
+    - {{ . | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $name }}
+          port: {{ .Values.service.ports.http }}
+    - matches:
+        {{- range $service := (list "license.LicenseController" "cluster.ClusterController" "vulnkb.VulnKBController") }}
+        - path:
+            type: PathPrefix
+            value: /{{ $service }}
+        {{- end }}
+      backendRefs:
+        - name: {{ $name }}
+          port: {{ .Values.service.ports.grpc }}
+{{- if $backendTLS }}
+---
+# reverse-proxy serves TLS with the Runtime Radar certificate
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ $name }}
+  validation:
+    caCertificateRefs:
+      - group: ""
+        kind: Secret
+        name: {{ include "common.cs.tls.secretName" . }}
+    hostname: {{ $name }}
+{{- end }}
+{{- if .Capabilities.APIVersions.Has "gateway.nginx.org/v1alpha1/ClientSettingsPolicy" }}
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ClientSettingsPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: {{ $name }}
+  body:
+    maxSize: {{ .Values.gatewayApi.clientMaxBodySize | quote }}
+    timeout: {{ .Values.gatewayApi.proxyTimeout | quote }}
+{{- end }}
+{{- if .Capabilities.APIVersions.Has "gateway.nginx.org/v1alpha1/ProxySettingsPolicy" }}
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ProxySettingsPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ $name }}
+  timeout:
+    read: {{ .Values.gatewayApi.proxyTimeout | quote }}
+    send: {{ .Values.gatewayApi.proxyTimeout | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
