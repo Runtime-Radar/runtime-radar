@@ -99,6 +99,19 @@ tasks:
           - reverse-proxy
         task: "{{.ITEM}}:docker-build"
 
+  docker-scan:
+    desc: "Scan locally built service images and save Trivy reports"
+    requires:
+      vars: [TRIVY_REPORT_DIR]
+    env:
+      TRIVY_REPORT_DIR: "{{.TRIVY_REPORT_DIR}}"
+    cmds:
+      - mkdir -p "$TRIVY_REPORT_DIR"
+      - for: *docker-services
+        cmd: >-
+          trivy image --image-src docker --scanners vuln --format json
+          --output "$TRIVY_REPORT_DIR/{{.ITEM}}.json" "{{.ITEM}}:latest"
+
   docker-push:
     desc: "Push docker images"
     requires:
