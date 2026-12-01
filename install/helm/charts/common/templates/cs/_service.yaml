@@ -23,6 +23,9 @@ spec:
       targetPort: {{ $key }}
       port: {{ tpl (toString $val) $ }}
       protocol: TCP
+      {{- with get ($.appProtocols | default dict) $key }}
+      appProtocol: {{ . | quote }}
+      {{- end }}
       {{- if and (eq ($context.Values.service).type "NodePort") (($context.Values.service).nodePorts | default dict | pluck $key) }}
       nodePort: {{ tpl (get ($context.Values.service).nodePorts $key | toString) $ }}
       {{- end }}

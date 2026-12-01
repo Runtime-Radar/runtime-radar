@@ -1,1 +1,5 @@
-{{- include "common.cs.service" . }}
+{{- $protocols := dict }}
+{{- if and .Values.gatewayApi.enabled (ne (include "common.cs.tls.enabled" .) "true") }}
+{{- $_ := set $protocols "grpc" "kubernetes.io/h2c" }}
+{{- end }}
+{{- include "common.cs.service" (dict "context" . "appProtocols" $protocols) }}
