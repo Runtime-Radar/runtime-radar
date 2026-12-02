@@ -60,8 +60,12 @@ jobs:
             --output "$archive"
           printf '%s  %s\n' "$KUBECONFORM_SHA256" "$archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" kubeconform
-          "$RUNNER_TEMP/kubeconform" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" \
-            "$RUNNER_TEMP/rendered-helm/primary.yaml" "$RUNNER_TEMP/rendered-helm/child.yaml"
+          status=0
+          "$RUNNER_TEMP/kubeconform" -strict -summary -output json -kubernetes-version "$KUBERNETES_VERSION" \
+            "$RUNNER_TEMP/rendered-helm/primary.yaml" "$RUNNER_TEMP/rendered-helm/child.yaml" \
+            > "$RUNNER_TEMP/kubeconform.json" || status=$?
+          cat "$RUNNER_TEMP/kubeconform.json"
+          exit "$status"
 
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
@@ -78,4 +82,46 @@ jobs:
         with:
           name: trivy-helm-misconfigurations
           path: ${{ runner.temp }}/trivy-helm.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Summarize Helm validation
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          kubeconform=null
+          trivy=null
+          if [[ -s "$RUNNER_TEMP/kubeconform.json" ]]; then
+            kubeconform=$(jq -c '.summary' "$RUNNER_TEMP/kubeconform.json")
+          fi
+          if [[ -s "$RUNNER_TEMP/trivy-helm.json" ]]; then
+            trivy=$(jq -c '
+              [.Results[]?.Misconfigurations[]? | select(.Status == "FAIL")]
+              | {
+                  counts: (group_by(.Severity) | map({key: .[0].Severity, value: length}) | from_entries),
+                  critical_rules: ([.[] | select(.Severity == "CRITICAL") | .ID] | unique)
+                }
+            ' "$RUNNER_TEMP/trivy-helm.json")
+          fi
+
+          jq -n --argjson kubeconform "$kubeconform" --argjson trivy "$trivy" \
+            '{kubeconform: $kubeconform, trivy: $trivy}' > "$RUNNER_TEMP/helm-validation-summary.json"
+          jq -r '
+            "## Helm validation\n",
+            "| Check | Findings |",
+            "| --- | --- |",
+            (if .kubeconform then
+              "| Kubeconform | \(.kubeconform.valid) valid, \(.kubeconform.invalid) invalid, \(.kubeconform.errors) errors, \(.kubeconform.skipped) skipped |"
+            else "| Kubeconform | No report |" end),
+            (if .trivy then
+              "| Trivy misconfig | \(.trivy.counts.CRITICAL // 0) critical, \(.trivy.counts.HIGH // 0) high, \(.trivy.counts.MEDIUM // 0) medium, \(.trivy.counts.LOW // 0) low, \(.trivy.counts.UNKNOWN // 0) unknown |"
+            else "| Trivy misconfig | No report |" end)
+          ' "$RUNNER_TEMP/helm-validation-summary.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Helm validation summary
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helm-validation-summary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/helm-validation-summary.json
           if-no-files-found: error

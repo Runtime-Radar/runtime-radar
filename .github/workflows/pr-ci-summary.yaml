@@ -1,0 +1,31 @@
+name: PR CI summary
+
+on:
+  workflow_run:
+    workflows: [Helm validation, CodeQL]
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-ci-summary-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+
+jobs:
+  summary:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the trusted default-branch revision
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Update the PR check summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/pr-ci-summary.py
