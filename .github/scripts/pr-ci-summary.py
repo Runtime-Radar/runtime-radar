@@ -7,6 +7,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
+from helm_validation_summary import format_kubeconform, format_trivy_counts, trivy_table
+
 
 MARKER = "<!-- runtime-radar-ci-summary -->"
 HELM = ".github/workflows/helm-validation.yaml"
@@ -67,11 +69,6 @@ def helm_report(run):
     return {}, trivy
 
 
-def count(mapping, key):
-    value = mapping.get(key) if isinstance(mapping, dict) else None
-    return value if type(value) is int and 0 <= value <= 1_000_000 else 0
-
-
 def codeql_findings(pr, run):
     if not run or run["conclusion"] != "success":
         return "—"
@@ -95,19 +92,7 @@ def render(pr, helm, codeql):
     report, artifact = helm_report(helm)
     kube = report.get("kubeconform")
     trivy = report.get("trivy")
-    kube_findings = "—"
-    trivy_findings = "—"
-    if isinstance(kube, dict):
-        kube_findings = ", ".join(f"{count(kube, key)} {key}" for key in ("valid", "invalid", "errors", "skipped"))
-    if isinstance(trivy, dict):
-        counts = trivy.get("counts")
-        trivy_findings = ", ".join(f"{count(counts, level)} {level.lower()}" for level in
-                                   ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"))
-        rules = trivy.get("critical_rules")
-        if isinstance(rules, list):
-            ids = sorted({rule for rule in rules if isinstance(rule, str) and re.fullmatch(r"KSV-\d{4,5}", rule)})
-            if ids:
-                trivy_findings += ". Critical rules " + ", ".join(f"`{rule}`" for rule in ids[:10])
+    trivy_findings = format_trivy_counts(trivy)
     if artifact and isinstance(trivy, dict):
         trivy_findings += f" · [Full report]({WEB}/actions/runs/{helm['id']}/artifacts/{artifact['id']})"
 
@@ -132,11 +117,12 @@ def render(pr, helm, codeql):
         "| Check | Status | Findings |",
         "| --- | --- | --- |",
         f"| Helm lint and template | {helm_status('Lint and render Helm manifests')} | — |",
-        f"| Kubeconform | {helm_status('Validate Kubernetes schemas')} | {kube_findings} |",
+        f"| Kubeconform | {helm_status('Validate Kubernetes schemas')} | {format_kubeconform(kube)} |",
         f"| Trivy misconfig (report only) | {helm_status('Scan rendered manifests for misconfigurations')} | {trivy_findings} |",
         f"| CodeQL (Go and JS/TS) | {codeql_status} | {codeql_findings(pr, codeql)} |",
         "",
         "Image CVE scanning runs with the release workflow.",
+        *trivy_table(trivy),
     ])
 
 

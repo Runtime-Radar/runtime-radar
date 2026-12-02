@@ -87,36 +87,7 @@ jobs:
 
       - name: Summarize Helm validation
         if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          kubeconform=null
-          trivy=null
-          if [[ -s "$RUNNER_TEMP/kubeconform.json" ]]; then
-            kubeconform=$(jq -c '.summary' "$RUNNER_TEMP/kubeconform.json")
-          fi
-          if [[ -s "$RUNNER_TEMP/trivy-helm.json" ]]; then
-            trivy=$(jq -c '
-              [.Results[]?.Misconfigurations[]? | select(.Status == "FAIL")]
-              | {
-                  counts: (group_by(.Severity) | map({key: .[0].Severity, value: length}) | from_entries),
-                  critical_rules: ([.[] | select(.Severity == "CRITICAL") | .ID] | unique)
-                }
-            ' "$RUNNER_TEMP/trivy-helm.json")
-          fi
-
-          jq -n --argjson kubeconform "$kubeconform" --argjson trivy "$trivy" \
-            '{kubeconform: $kubeconform, trivy: $trivy}' > "$RUNNER_TEMP/helm-validation-summary.json"
-          jq -r '
-            "## Helm validation\n",
-            "| Check | Findings |",
-            "| --- | --- |",
-            (if .kubeconform then
-              "| Kubeconform | \(.kubeconform.valid) valid, \(.kubeconform.invalid) invalid, \(.kubeconform.errors) errors, \(.kubeconform.skipped) skipped |"
-            else "| Kubeconform | No report |" end),
-            (if .trivy then
-              "| Trivy misconfig | \(.trivy.counts.CRITICAL // 0) critical, \(.trivy.counts.HIGH // 0) high, \(.trivy.counts.MEDIUM // 0) medium, \(.trivy.counts.LOW // 0) low, \(.trivy.counts.UNKNOWN // 0) unknown |"
-            else "| Trivy misconfig | No report |" end)
-          ' "$RUNNER_TEMP/helm-validation-summary.json" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/scripts/helm_validation_summary.py
 
       - name: Upload Helm validation summary
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
