@@ -22,7 +22,9 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Task
         uses: go-task/setup-task@v1
@@ -37,15 +39,50 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
+      - name: Build all Docker images
+        run: task docker-build
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+
+      - name: Scan the built Docker images
+        env:
+          TRIVY_REPORT_DIR: ${{ runner.temp }}/trivy-images
+        run: task docker-scan
+
+      - name: Block release on fixable critical vulnerabilities
+        env:
+          TRIVY_REPORT_DIR: ${{ runner.temp }}/trivy-images
+        shell: bash
+        run: |
+          findings=$(jq -r '
+            .ArtifactName as $image
+            | .Results[]?.Vulnerabilities[]?
+            | select(.Severity == "CRITICAL" and ((.FixedVersion // "") != ""))
+            | [$image, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion]
+            | @tsv
+          ' "$TRIVY_REPORT_DIR"/*.json)
+          if [[ -n "$findings" ]]; then
+            echo "::error::Fixable critical vulnerabilities found in release images"
+            printf 'Image\tVulnerability\tPackage\tInstalled version\tFixed version\n%s\n' "$findings"
+            exit 1
+          fi
+
+      - name: Upload Trivy image reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-image-reports
+          path: ${{ runner.temp }}/trivy-images/*.json
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build all Docker images
-        run: task docker-build
 
       - name: Push all Docker images
         env:
